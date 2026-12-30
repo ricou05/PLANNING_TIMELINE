@@ -7,6 +7,7 @@ import { getWeekDates } from '../utils/dateUtils';
 
 // Préférences propres à ce poste (confort d'affichage, rien de critique)
 const OPEN_KEY = 'reference_n1_ouvert';
+const DAY_OVERLAY_KEY = 'reference_n1_frise';
 const CHOICES_KEY = 'reference_n1_choix';
 
 const readStorage = <T,>(key: string, fallback: T): T => {
@@ -34,6 +35,9 @@ export interface ReferenceWeekState {
   /** Panneau déplié (en-tête au-dessus du planning + lignes sous les totaux) */
   open: boolean;
   toggleOpen: () => void;
+  /** Horaires N-1 superposés sur la frise du jour (indépendant du panneau) */
+  dayOverlay: boolean;
+  toggleDayOverlay: () => void;
   /** Dates de la semaine planifiée */
   targetDates: Date[];
   suggestion: ReferenceSuggestion;
@@ -54,6 +58,7 @@ export interface ReferenceWeekState {
  */
 export function useReferenceWeek(weekNumber: number, year: number): ReferenceWeekState {
   const [open, setOpen] = useState(() => readStorage(OPEN_KEY, true));
+  const [dayOverlay, setDayOverlay] = useState(() => readStorage(DAY_OVERLAY_KEY, false));
   const [choices, setChoices] = useState<Record<string, string>>(() => readStorage(CHOICES_KEY, {}));
   const [load, setLoad] = useState<ReferenceLoadState>({ kind: 'loading' });
   const [reloadTick, setReloadTick] = useState(0);
@@ -69,8 +74,9 @@ export function useReferenceWeek(weekNumber: number, year: number): ReferenceWee
     return () => window.removeEventListener(HISTORY_UPDATED_EVENT, onUpdate);
   }, []);
 
+  const needed = open || dayOverlay;
   useEffect(() => {
-    if (!open) return;
+    if (!needed) return;
     let cancelled = false;
     setLoad({ kind: 'loading' });
     getHistoryWeek(reference.id)
@@ -82,11 +88,18 @@ export function useReferenceWeek(weekNumber: number, year: number): ReferenceWee
     return () => {
       cancelled = true;
     };
-  }, [open, reference.id, reloadTick]);
+  }, [needed, reference.id, reloadTick]);
 
   const toggleOpen = useCallback(() => {
     setOpen((v) => {
       writeStorage(OPEN_KEY, !v);
+      return !v;
+    });
+  }, []);
+
+  const toggleDayOverlay = useCallback(() => {
+    setDayOverlay((v) => {
+      writeStorage(DAY_OVERLAY_KEY, !v);
       return !v;
     });
   }, []);
@@ -107,6 +120,8 @@ export function useReferenceWeek(weekNumber: number, year: number): ReferenceWee
   return {
     open,
     toggleOpen,
+    dayOverlay,
+    toggleDayOverlay,
     targetDates,
     suggestion,
     reference,

@@ -771,6 +771,8 @@ function App() {
           onSetAbsence={handleSetAbsence}
           onTransferDay={handleTransferDay}
           onTransferPeriod={handleTransferPeriod}
+          referenceWeek={referenceWeek}
+          correspondences={correspondences}
         />
       );
     }

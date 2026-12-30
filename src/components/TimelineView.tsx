@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Employee, Schedule, ManagedColor, ShiftTemplate } from '../types';
 import ColorPicker from './ColorPicker';
 import ShiftToolsBar from './ShiftToolsBar';
@@ -21,6 +21,16 @@ import {
   TransferMode,
   DAY_DRAG_HINT,
 } from '../utils/planningDrag';
+import { ReferenceWeekState } from '../hooks/useReferenceWeek';
+import { Correspondences, sameFirstName } from '../utils/history/correspondences';
+import { buildDayOverlay } from '../utils/history/dayOverlay';
+import { weekLabel } from '../utils/history/reference';
+import {
+  DayReferenceToggle,
+  DayReferenceOverlay,
+  DayReferenceOtherRows,
+  N1_ROW_HEIGHT,
+} from './History/DayReferenceOverlay';
 import { RESIZE_START_CURSOR, RESIZE_END_CURSOR, EDGE_GRIP_WIDTH } from '../utils/resizeCursors';
 
 const REST_DAY_STRIPES = `repeating-linear-gradient(
@@ -88,6 +98,9 @@ interface TimelineViewProps {
     values: { start: string; end: string; color?: string },
     mode: TransferMode
   ) => void;
+  /** Semaine de référence N-1, dont le même jour peut être superposé à la frise */
+  referenceWeek: ReferenceWeekState;
+  correspondences: Correspondences;
 }
 
 const HOUR_WIDTH = 80;
@@ -116,11 +129,41 @@ const TimelineView: React.FC<TimelineViewProps> = ({
   onApplyTemplate,
   onSetAbsence,
   onTransferDay,
-  onTransferPeriod
+  onTransferPeriod,
+  referenceWeek,
+  correspondences
 }) => {
   const DAYS_LIST = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
   const dayIndex = DAYS_LIST.indexOf(day);
   const currentDate = dayIndex >= 0 && dayIndex < dates.length ? dates[dayIndex] : '';
+
+  // Superposition N-1 : même jour de la semaine de référence, en lecture seule
+  const { dayOverlay: showN1, load: n1Load, reference: n1Reference } = referenceWeek;
+  const n1Week = showN1 && referenceWeek.refWeek?.id === n1Reference.id ? referenceWeek.refWeek : null;
+  const n1Overlay = useMemo(
+    () => (n1Week?.days[dayIndex] ? buildDayOverlay(n1Week.days[dayIndex], correspondences, employees) : null),
+    [n1Week, dayIndex, correspondences, employees]
+  );
+  const n1DateLabel =
+    n1Reference.dates[dayIndex]?.toLocaleDateString('fr-FR', {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    }) ?? '';
+  const n1IsEmpty =
+    n1Overlay !== null &&
+    Object.keys(n1Overlay.byEmployee).length + n1Overlay.others.length + n1Overlay.othersOff.length === 0;
+  const n1Message = !showN1
+    ? null
+    : n1Load.kind === 'error'
+      ? `Historique N-1 illisible : ${n1Load.message}`
+      : n1Load.kind === 'loading'
+        ? "Chargement de l'historique N-1…"
+        : !n1Overlay || n1IsEmpty
+          ? `Pas d'horaires N-1 pour le ${n1DateLabel} (${weekLabel(n1Reference)}).`
+          : null;
+  const rowHeight = n1Overlay && !n1IsEmpty ? N1_ROW_HEIGHT : 36;
 
   const [selectedColor, setSelectedColor] = useState('bleu');
   const [draggedEmployeeIndex, setDraggedEmployeeIndex] = useState<number | null>(null);
@@ -552,6 +595,12 @@ const TimelineView: React.FC<TimelineViewProps> = ({
             </span>
           </div>
         </div>
+        <DayReferenceToggle
+          active={showN1}
+          onToggle={referenceWeek.toggleDayOverlay}
+          dateLabel={n1DateLabel}
+          weekLabel={weekLabel(n1Reference)}
+        />
         <div className="flex rounded-lg border border-gray-300 shadow-sm overflow-hidden">
           <button
             onClick={() => handleExport('pdf')}
@@ -573,6 +622,12 @@ const TimelineView: React.FC<TimelineViewProps> = ({
           </button>
         </div>
       </div>
+
+      {n1Message && (
+        <p className={`px-4 text-xs ${n1Load.kind === 'error' ? 'text-red-600' : 'text-indigo-700'}`} role="status">
+          {n1Message}
+        </p>
+      )}
 
       <div
         className={`overflow-x-auto ${isDragging || isResizing ? 'select-none' : ''}`}
@@ -622,6 +677,14 @@ const TimelineView: React.FC<TimelineViewProps> = ({
               const weeklyHours = calculateWeeklyHours(schedules, employee.id);
               const morningStyle = getColorStyle(schedule.morningColor);
               const afternoonStyle = getColorStyle(schedule.afternoonColor);
+              const n1Entry = n1Overlay?.byEmployee[employee.id];
+              const n1Layer = n1Entry && (
+                <DayReferenceOverlay
+                  entry={n1Entry}
+                  positionOf={calculatePosition}
+                  showName={!sameFirstName(n1Entry.name, employee.name)}
+                />
+              );
               const isRestDragOver = restDayDragOverEmployee === employee.id;
 
               const isTransferTarget = isTransferring && hoverEmployee === employee.id;
@@ -647,10 +710,10 @@ const TimelineView: React.FC<TimelineViewProps> = ({
 
                   {isRestDay ? (
                     <div
-                      className={`relative flex-grow h-9 flex items-center ${targetClass} ${
+                      className={`relative flex-grow flex items-center ${targetClass} ${
                         isRestDragOver ? 'ring-2 ring-inset ring-blue-400' : ''
                       }`}
-                      style={{ width: timelineWidth, background: REST_DAY_STRIPES, backgroundColor: '#e5e7eb' }}
+                      style={{ width: timelineWidth, height: rowHeight, background: REST_DAY_STRIPES, backgroundColor: '#e5e7eb' }}
                       onDragOver={(e) => handleRestDayDragOver(e, employee.id)}
                       onDragLeave={handleRestDayDragLeave}
                       onDrop={(e) => handleRestDayDrop(e, employee.id)}
@@ -666,13 +729,14 @@ const TimelineView: React.FC<TimelineViewProps> = ({
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
+                      {n1Layer}
                     </div>
                   ) : absence ? (
                     <div
-                      className={`relative flex-grow h-9 flex items-center ${targetClass} ${
+                      className={`relative flex-grow flex items-center ${targetClass} ${
                         isRestDragOver ? 'ring-2 ring-inset ring-blue-400' : ''
                       }`}
-                      style={{ width: timelineWidth, background: REST_DAY_STRIPES, backgroundColor: '#fef3c7' }}
+                      style={{ width: timelineWidth, height: rowHeight, background: REST_DAY_STRIPES, backgroundColor: '#fef3c7' }}
                       onDragOver={(e) => handleRestDayDragOver(e, employee.id)}
                       onDragLeave={handleRestDayDragLeave}
                       onDrop={(e) => handleRestDayDrop(e, employee.id)}
@@ -688,13 +752,14 @@ const TimelineView: React.FC<TimelineViewProps> = ({
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
+                      {n1Layer}
                     </div>
                   ) : (
                     <div
-                      className={`relative flex-grow h-9 ${targetClass} ${
+                      className={`relative flex-grow ${targetClass} ${
                         isRestDragOver ? 'ring-2 ring-inset ring-blue-400 bg-blue-50' : ''
                       }`}
-                      style={{ width: timelineWidth }}
+                      style={{ width: timelineWidth, height: rowHeight }}
                       onMouseDown={(e) => handleTimelineMouseDown(e, employee.id)}
                       onDragOver={(e) => handleRestDayDragOver(e, employee.id)}
                       onDragLeave={handleRestDayDragLeave}
@@ -804,6 +869,7 @@ const TimelineView: React.FC<TimelineViewProps> = ({
                           </span>
                         </div>
                       )}
+                      {n1Layer}
                     </div>
                   )}
 
@@ -835,6 +901,18 @@ const TimelineView: React.FC<TimelineViewProps> = ({
               );
             })}
           </div>
+
+          {n1Overlay && (
+            <DayReferenceOtherRows
+              others={n1Overlay.others}
+              othersOff={n1Overlay.othersOff}
+              positionOf={calculatePosition}
+              nameWidth={COLUMN_WIDTH.employee}
+              timelineWidth={timelineWidth}
+              dailyTotalWidth={COLUMN_WIDTH.dailyTotal}
+              weeklyTotalWidth={COLUMN_WIDTH.weeklyTotal}
+            />
+          )}
 
           {/* Ligne de couverture : nombre de présents par créneau de 15 min */}
           <div className="flex border-t-2 border-gray-400 bg-gray-50" style={{ height: 30 }}>
